@@ -22,7 +22,7 @@ static void test_term_size_defaults(void) {
 
 static void test_raw_mode_safe(void) {
     TEST("raw_mode enable/disable does not crash");
-    raw_mode_enable();
+    (void)raw_mode_enable();
     raw_mode_disable();
     raw_mode_disable();
     PASS();

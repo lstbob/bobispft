@@ -1,14 +1,44 @@
 #include "storage.h"
 #include "date_utils.h"
+#include "sanitize.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
-#define MAGIC 0x504C414E
+#define MAGIC 0x504C414Eu
 #define VERSION 1
+#define PATH_MAX_LEN 4096
+
+#define OFF_CHECKSUM 5
+#define OFF_SUM_START 6
+#define HEADER_SIZE (4 + 1 + 1 + 1 + 12 + MAX_TITLE_LEN + 4)
+#define OFF_SCOPE 6
+#define OFF_YEAR 7
+#define OFF_TITLE 19
+#define OFF_CONTENT_LEN (OFF_TITLE + MAX_TITLE_LEN)
+
+static char g_dir[PATH_MAX_LEN];
+
+static void put_u32le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t get_u32le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void put_i32le(uint8_t *p, int v) { put_u32le(p, (uint32_t)v); }
+static int get_i32le(const uint8_t *p) { return (int)get_u32le(p); }
 
 static uint8_t compute_checksum(const uint8_t *data, size_t len) {
     uint8_t sum = 0;
@@ -18,218 +48,239 @@ static uint8_t compute_checksum(const uint8_t *data, size_t len) {
     return sum;
 }
 
-static const char *file_path(PlanKey key, char *buf, size_t buf_size) {
+static bool file_path(PlanKey key, char *buf, size_t size) {
+    if (!plan_key_valid(key)) return false;
+    int n;
     switch (key.scope) {
         case SCOPE_DAY:
         case SCOPE_WEEK:
-            snprintf(buf, buf_size, DATA_DIR "/%c-%04d-%02d-%02d.bobip",
-                     SCOPE_PREFIXES[key.scope],
-                     key.anchor.year, key.anchor.month, key.anchor.day);
+            n = snprintf(buf, size, "%s/%c-%04d-%02d-%02d.bobip", g_dir,
+                         SCOPE_PREFIXES[key.scope],
+                         key.anchor.year, key.anchor.month, key.anchor.day);
             break;
         case SCOPE_MONTH:
-            snprintf(buf, buf_size, DATA_DIR "/%c-%04d-%02d.bobip",
-                     SCOPE_PREFIXES[key.scope],
-                     key.anchor.year, key.anchor.month);
+            n = snprintf(buf, size, "%s/%c-%04d-%02d.bobip", g_dir,
+                         SCOPE_PREFIXES[key.scope],
+                         key.anchor.year, key.anchor.month);
             break;
         case SCOPE_YEAR:
-            snprintf(buf, buf_size, DATA_DIR "/%c-%04d.bobip",
-                     SCOPE_PREFIXES[key.scope],
-                     key.anchor.year);
+            n = snprintf(buf, size, "%s/%c-%04d.bobip", g_dir,
+                         SCOPE_PREFIXES[key.scope], key.anchor.year);
             break;
         default:
-            snprintf(buf, buf_size, DATA_DIR "/unknown.bobip");
-            break;
+            return false;
     }
-    return buf;
+    return n >= 0 && (size_t)n < size;
+}
+
+static bool make_dirs(const char *path) {
+    char tmp[PATH_MAX_LEN];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(tmp)) return false;
+    memcpy(tmp, path, len + 1);
+    for (size_t i = 1; i < len; i++) {
+        if (tmp[i] != '/') continue;
+        tmp[i] = '\0';
+        if (mkdir(tmp, 0700) == -1 && errno != EEXIST) return false;
+        tmp[i] = '/';
+    }
+    if (mkdir(tmp, 0700) == -1 && errno != EEXIST) return false;
+    return true;
 }
 
 bool storage_init(void) {
-    struct stat st = {0};
-    if (stat(DATA_DIR, &st) == -1) {
-        if (mkdir(DATA_DIR, 0700) == -1) {
+    const char *env = getenv("BOBISPFT_DATA_DIR");
+    const char *xdg = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    int n;
+
+    if (env && env[0]) {
+        n = snprintf(g_dir, sizeof(g_dir), "%s", env);
+    } else if (xdg && xdg[0] == '/') {
+        n = snprintf(g_dir, sizeof(g_dir), "%s/bobispft", xdg);
+    } else if (home && home[0] == '/') {
+        n = snprintf(g_dir, sizeof(g_dir), "%s/.local/share/bobispft", home);
+    } else {
+        return false;
+    }
+    if (n < 0 || (size_t)n >= sizeof(g_dir)) return false;
+
+    if (!make_dirs(g_dir)) return false;
+
+    struct stat st;
+    if (stat(g_dir, &st) == -1) return false;
+    return S_ISDIR(st.st_mode) && st.st_uid == geteuid();
+}
+
+const char *storage_dir(void) {
+    return g_dir;
+}
+
+static bool write_all(int fd, const uint8_t *data, size_t len) {
+    while (len > 0) {
+        ssize_t n = write(fd, data, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
             return false;
         }
+        if (n == 0) return false;
+        data += n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static bool write_atomic(const char *path, const uint8_t *data, size_t len) {
+    char tmp[PATH_MAX_LEN];
+    int n = snprintf(tmp, sizeof(tmp), "%s/.tmp-XXXXXX", g_dir);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) return false;
+
+    int fd = mkstemp(tmp);
+    if (fd == -1) return false;
+
+    if (!write_all(fd, data, len) || fsync(fd) == -1) {
+        close(fd);
+        unlink(tmp);
+        return false;
+    }
+    if (close(fd) == -1) {
+        unlink(tmp);
+        return false;
+    }
+    if (rename(tmp, path) == -1) {
+        unlink(tmp);
+        return false;
     }
     return true;
 }
 
 bool save_plan(const Plan *plan) {
-    char path[256];
-    file_path(plan->key, path, sizeof(path));
+    if (!plan || !plan_key_valid(plan->key)) return false;
+    if (plan->content_len > MAX_CONTENT_LEN) return false;
+    if (plan->content_len > 0 && !plan->content) return false;
 
-    FILE *f = fopen(path, "w+b");
-    if (!f) return false;
+    char path[PATH_MAX_LEN];
+    if (!file_path(plan->key, path, sizeof(path))) return false;
 
-    uint32_t magic = MAGIC;
-    uint8_t version = VERSION;
-    uint8_t scope = (uint8_t)plan->key.scope;
-    fwrite(&magic, sizeof(magic), 1, f);
-    fwrite(&version, sizeof(version), 1, f);
-    fputc(0, f);
-    fwrite(&scope, sizeof(scope), 1, f);
+    size_t total = HEADER_SIZE + plan->content_len;
+    uint8_t *buf = (uint8_t *)calloc(1, total + 1);
+    if (!buf) return false;
 
-    fwrite(&plan->key.anchor.year, sizeof(plan->key.anchor.year), 1, f);
-    fwrite(&plan->key.anchor.month, sizeof(plan->key.anchor.month), 1, f);
-    fwrite(&plan->key.anchor.day, sizeof(plan->key.anchor.day), 1, f);
+    put_u32le(buf, MAGIC);
+    buf[4] = VERSION;
+    buf[OFF_SCOPE] = (uint8_t)plan->key.scope;
+    put_i32le(buf + OFF_YEAR, plan->key.anchor.year);
+    put_i32le(buf + OFF_YEAR + 4, plan->key.anchor.month);
+    put_i32le(buf + OFF_YEAR + 8, plan->key.anchor.day);
 
-    char title_buf[MAX_TITLE_LEN];
-    memset(title_buf, 0, sizeof(title_buf));
-    snprintf(title_buf, sizeof(title_buf), "%s", plan->title);
-    fwrite(title_buf, 1, MAX_TITLE_LEN, f);
+    snprintf((char *)buf + OFF_TITLE, MAX_TITLE_LEN, "%s", plan->title);
+    sanitize_string((char *)buf + OFF_TITLE, MAX_TITLE_LEN);
 
-    uint32_t content_len = (uint32_t)plan->content_len;
-    fwrite(&content_len, sizeof(content_len), 1, f);
-    if (content_len > 0 && plan->content) {
-        fwrite(plan->content, 1, content_len, f);
+    size_t clen = plan->content_len;
+    if (clen > 0) {
+        memcpy(buf + HEADER_SIZE, plan->content, clen);
+        clen = sanitize_text((char *)buf + HEADER_SIZE, clen);
+    }
+    put_u32le(buf + OFF_CONTENT_LEN, (uint32_t)clen);
+    total = HEADER_SIZE + clen;
+
+    buf[OFF_CHECKSUM] = compute_checksum(buf + OFF_SUM_START, total - OFF_SUM_START);
+
+    bool ok = write_atomic(path, buf, total);
+    free(buf);
+    return ok;
+}
+
+static bool read_file(const char *path, uint8_t **out, size_t *out_size) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd == -1) return false;
+
+    struct stat st;
+    if (fstat(fd, &st) == -1 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        (size_t)st.st_size < HEADER_SIZE ||
+        (size_t)st.st_size > (size_t)HEADER_SIZE + MAX_CONTENT_LEN) {
+        close(fd);
+        return false;
     }
 
-    {
-        long data_end = ftell(f);
-        uint8_t *buf = (uint8_t *)malloc((size_t)data_end);
-        if (buf) {
-            fseek(f, 0, SEEK_SET);
-            size_t nread = fread(buf, 1, (size_t)data_end, f);
-            if (nread > 0) {
-                uint8_t sum = compute_checksum(buf + 6, nread - 6);
-                fseek(f, 5, SEEK_SET);
-                fwrite(&sum, 1, 1, f);
-            }
-            free(buf);
-        }
+    size_t size = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(size);
+    if (!buf) {
+        close(fd);
+        return false;
     }
 
-    fclose(f);
+    size_t got = 0;
+    while (got < size) {
+        ssize_t n = read(fd, buf + got, size - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != size) {
+        free(buf);
+        return false;
+    }
+    *out = buf;
+    *out_size = size;
     return true;
 }
 
 bool load_plan(PlanKey key, Plan *out) {
-    char path[256];
-    file_path(key, path, sizeof(path));
-
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-
-    uint32_t magic;
-    uint8_t version;
-    if (fread(&magic, sizeof(magic), 1, f) != 1 || magic != MAGIC) {
-        fclose(f);
-        return false;
-    }
-    if (fread(&version, sizeof(version), 1, f) != 1 || version != VERSION) {
-        fclose(f);
-        return false;
-    }
-
-    uint8_t stored_checksum;
-    if (fread(&stored_checksum, 1, 1, f) != 1) {
-        fclose(f);
-        return false;
-    }
-
-    long data_start = ftell(f);
-    fseek(f, 0, SEEK_END);
-    long file_size = ftell(f);
-    fseek(f, data_start, SEEK_SET);
-
-    size_t data_len = (size_t)(file_size - data_start);
-    uint8_t *data = (uint8_t *)malloc(data_len + 1);
-    if (!data) {
-        fclose(f);
-        return false;
-    }
-    size_t nread = fread(data, 1, data_len, f);
-    if (nread != data_len || compute_checksum(data, data_len) != stored_checksum) {
-        free(data);
-        fclose(f);
-        return false;
-    }
-
-    fseek(f, (long)data_start, SEEK_SET);
     plan_clear(out);
 
-    /* On-disk data is untrusted: the XOR-8 checksum only detects accidental
-     * corruption, so check every read and validate before using anything. */
-    bool ok = true;
+    char path[PATH_MAX_LEN];
+    if (!file_path(key, path, sizeof(path))) return false;
 
-    uint8_t stored_scope;
-    ok = ok && fread(&stored_scope, sizeof(stored_scope), 1, f) == 1;
-    if (ok && stored_scope >= SCOPE_COUNT) {
-        free(data);
-        fclose(f);
-        return false;
-    }
+    uint8_t *buf = NULL;
+    size_t size = 0;
+    if (!read_file(path, &buf, &size)) return false;
 
-    ok = ok && fread(&out->key.anchor.year, sizeof(out->key.anchor.year), 1, f) == 1;
-    ok = ok && fread(&out->key.anchor.month, sizeof(out->key.anchor.month), 1, f) == 1;
-    ok = ok && fread(&out->key.anchor.day, sizeof(out->key.anchor.day), 1, f) == 1;
+    bool ok = false;
+    do {
+        if (get_u32le(buf) != MAGIC) break;
+        if (buf[4] != VERSION) break;
+        if (compute_checksum(buf + OFF_SUM_START, size - OFF_SUM_START) != buf[OFF_CHECKSUM]) break;
 
-    char title_buf[MAX_TITLE_LEN];
-    ok = ok && fread(title_buf, 1, MAX_TITLE_LEN, f) == MAX_TITLE_LEN;
+        uint8_t scope = buf[OFF_SCOPE];
+        if (scope >= SCOPE_COUNT || (PlanScope)scope != key.scope) break;
 
-    uint32_t content_len = 0;
-    ok = ok && fread(&content_len, sizeof(content_len), 1, f) == 1;
+        Date stored = {get_i32le(buf + OFF_YEAR), get_i32le(buf + OFF_YEAR + 4),
+                       get_i32le(buf + OFF_YEAR + 8)};
+        if (!date_valid(stored) || date_cmp(stored, key.anchor) != 0) break;
 
-    /* Reject short reads and out-of-range dates: out->key.anchor drives
-     * month_name()[month-1] in the renderer. */
-    if (!ok || !date_valid(out->key.anchor)) {
-        free(data);
-        fclose(f);
-        return false;
-    }
+        uint32_t content_len = get_u32le(buf + OFF_CONTENT_LEN);
+        if (content_len != size - HEADER_SIZE) break;
 
-    /* Verify the stored scope matches the requested scope. A day file loaded
-     * as a week plan (or vice versa) is a structural mismatch. */
-    out->key.scope = (PlanScope)stored_scope;
-    if (out->key.scope != key.scope) {
-        free(data);
-        fclose(f);
-        return false;
-    }
+        out->key.scope = (PlanScope)scope;
+        out->key.anchor = stored;
+        memcpy(out->title, buf + OFF_TITLE, MAX_TITLE_LEN);
+        out->title[MAX_TITLE_LEN - 1] = '\0';
+        sanitize_string(out->title, MAX_TITLE_LEN);
 
-    title_buf[MAX_TITLE_LEN - 1] = '\0';
-    snprintf(out->title, MAX_TITLE_LEN, "%s", title_buf);
-
-    /* content_len is attacker-controlled. Require it to match exactly the
-     * bytes still present in the file; otherwise a forged large value would
-     * trigger an oversized malloc and a short fread would leave uninitialized
-     * heap that later gets printed (information disclosure). */
-    long content_pos = ftell(f);
-    size_t remaining = (content_pos >= 0 && file_size >= content_pos)
-                           ? (size_t)(file_size - content_pos)
-                           : 0;
-    if (content_len != remaining) {
-        free(data);
-        fclose(f);
-        return false;
-    }
-
-    if (content_len > 0) {
-        out->content = (char *)malloc((size_t)content_len + 1);
-        if (!out->content) {
-            free(data);
-            fclose(f);
-            return false;
+        if (content_len > 0) {
+            out->content = (char *)malloc((size_t)content_len + 1);
+            if (!out->content) break;
+            memcpy(out->content, buf + HEADER_SIZE, content_len);
+            out->content_len = sanitize_text(out->content, content_len);
         }
-        if (fread(out->content, 1, content_len, f) != content_len) {
-            free(out->content);
-            out->content = NULL;
-            free(data);
-            fclose(f);
-            return false;
-        }
-        out->content[content_len] = '\0';
-        out->content_len = content_len;
-    }
+        ok = true;
+    } while (0);
 
-    free(data);
-    fclose(f);
-    return true;
+    free(buf);
+    if (!ok) {
+        plan_free(out);
+        plan_clear(out);
+    }
+    return ok;
 }
 
 bool plan_key_exists(PlanKey key) {
-    char path[256];
-    file_path(key, path, sizeof(path));
-    return access(path, F_OK) == 0;
+    char path[PATH_MAX_LEN];
+    if (!file_path(key, path, sizeof(path))) return false;
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
 int list_day_plans_in_range(Date start, Date end, Date *out, size_t max_count) {

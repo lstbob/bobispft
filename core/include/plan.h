@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define MAX_TITLE_LEN 128
+#define MAX_CONTENT_LEN (1024u * 1024u)
 
 typedef enum {
     SCOPE_DAY,

@@ -4,6 +4,8 @@
 #include "date_utils.h"
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 static int tests_run = 0;
 static int tests_failed = 0;
@@ -62,6 +64,34 @@ static void test_days_in_month_leap(void) {
     PASS();
 }
 
+static void test_month_first_row_alignment(void) {
+    TEST("month grid aligns day 1 under its weekday");
+    const char *path = "/tmp/bobispft_test_grid.out";
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    ASSERT(saved >= 0 && fd >= 0, "redirect");
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+
+    TermSize ts = {24, 80};
+    grid_draw_month(2026, 12, NULL, 0, NULL, ts);
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+
+    char text[4096];
+    FILE *f = fopen(path, "r");
+    ASSERT(f, "open capture");
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    unlink(path);
+    text[n] = '\0';
+
+    ASSERT(strstr(text, "\n          1   2") != NULL, "first row alignment");
+    PASS();
+}
+
 static void test_view_count(void) {
     TEST("view count is 4");
     ASSERT_EQ(VIEW_COUNT, 4, "daily/weekly/monthly/yearly");
@@ -80,6 +110,7 @@ int main(void) {
     test_col_width_wide();
     test_days_in_month_normal();
     test_days_in_month_leap();
+    test_month_first_row_alignment();
     test_view_count();
 
     printf("\n%d tests, %d failed\n", tests_run, tests_failed);

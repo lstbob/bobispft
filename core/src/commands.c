@@ -34,8 +34,11 @@ static bool plan_interactive(PlanKey key, bool *skipped) {
     if (plan_key_exists(key)) {
         Plan existing;
         plan_clear(&existing);
-        load_plan(key, &existing);
-        print_plan(&existing, "Existing plan");
+        if (load_plan(key, &existing)) {
+            print_plan(&existing, "Existing plan");
+        } else {
+            printf("warning: the saved plan for %s is damaged and cannot be shown\n", label);
+        }
         plan_free(&existing);
 
         if (!confirm("Overwrite existing plan")) {
@@ -152,26 +155,35 @@ static PlanScope parse_scope_flag(int argc, char *argv[], int start) {
     return SCOPE_DAY;
 }
 
-static bool parse_date_flag(int argc, char *argv[], int start, Date *out) {
+static int parse_date_flag(int argc, char *argv[], int start, Date *out) {
     for (int i = start; i < argc; i++) {
-        if (strcmp(argv[i], "-d") == 0 && i + 1 < argc) {
-            if (parse_date(argv[i + 1], out)) return true;
+        if (strcmp(argv[i], "-d") != 0) continue;
+        if (i + 1 >= argc) {
+            fprintf(stderr, "error: -d needs a date\n");
+            return -1;
         }
+        if (!parse_date(argv[i + 1], out)) {
+            fprintf(stderr, "error: could not parse date '%s'\n", argv[i + 1]);
+            return -1;
+        }
+        return 1;
     }
-    return false;
+    return 0;
 }
 
 int cmd_np(int argc, char *argv[]) {
     PlanScope scope = parse_scope_flag(argc, argv, 2);
 
     Date specified;
-    bool has_date = parse_date_flag(argc, argv, 2, &specified);
+    int has_date = parse_date_flag(argc, argv, 2, &specified);
+    if (has_date < 0) return 1;
 
     Date def = (scope == SCOPE_DAY) ? date_tomorrow() : date_today();
     Date target = has_date ? specified : prompt_date_default_scope(scope, def);
 
     PlanKey key = plan_key_normalize(scope, target);
-    plan_interactive(key, NULL);
+    bool skipped = false;
+    if (!plan_interactive(key, &skipped) && !skipped) return 1;
     return 0;
 }
 
@@ -179,7 +191,8 @@ int cmd_ep(int argc, char *argv[]) {
     PlanScope scope = parse_scope_flag(argc, argv, 2);
 
     Date specified;
-    bool has_date = parse_date_flag(argc, argv, 2, &specified);
+    int has_date = parse_date_flag(argc, argv, 2, &specified);
+    if (has_date < 0) return 1;
 
     Date def = (scope == SCOPE_DAY) ? date_tomorrow() : date_today();
     Date target = has_date ? specified : prompt_date_default_scope(scope, def);
@@ -193,23 +206,27 @@ int cmd_ep(int argc, char *argv[]) {
         return 1;
     }
 
-    edit_plan_interactive(key);
-    return 0;
+    return edit_plan_interactive(key) ? 0 : 1;
 }
 
 int cmd_sp(int argc, char *argv[]) {
     Date cursor = date_today();
     ViewMode view = VIEW_DAILY;
 
-    if (argc >= 4 && strcmp(argv[2], "-d") == 0) {
-        Date d;
-        if (parse_date(argv[3], &d)) {
-            cursor = d;
-        }
-    }
+    Date specified;
+    int has_date = parse_date_flag(argc, argv, 2, &specified);
+    if (has_date < 0) return 1;
+    if (has_date) cursor = specified;
 
-    raw_mode_enable();
-    atexit(raw_mode_disable);
+    if (!raw_mode_enable()) {
+        fprintf(stderr, "error: the viewer needs an interactive terminal\n");
+        return 1;
+    }
+    static bool exit_hook_set = false;
+    if (!exit_hook_set) {
+        atexit(raw_mode_disable);
+        exit_hook_set = true;
+    }
 
     int running = 1;
     while (running) {
@@ -239,10 +256,11 @@ int cmd_sp(int argc, char *argv[]) {
                 for (int i = 0; i < 7; i++) {
                     Date d = add_days(start, i);
                     plan_clear(&day_plans[i]);
-                    day_plans[i].key = plan_key_normalize(SCOPE_DAY, d);
-                    if (load_plan(day_plans[i].key, &day_plans[i])) {
+                    PlanKey dkey = plan_key_normalize(SCOPE_DAY, d);
+                    if (load_plan(dkey, &day_plans[i])) {
                         count++;
                     }
+                    day_plans[i].key = dkey;
                 }
                 Plan week_plan;
                 plan_clear(&week_plan);
@@ -316,6 +334,9 @@ int cmd_sp(int argc, char *argv[]) {
 
         int key = read_key();
         switch (key) {
+            case KEY_NONE:
+                running = 0;
+                break;
             case 'q':
             case KEY_ESC:
                 running = 0;
@@ -362,7 +383,7 @@ int cmd_sp(int argc, char *argv[]) {
                 PlanKey pkey = plan_key_normalize(edit_scope, d);
                 if (plan_key_exists(pkey)) edit_plan_interactive(pkey);
                 else                        plan_interactive(pkey, NULL);
-                raw_mode_enable();
+                (void)raw_mode_enable();
                 break;
             }
             case KEY_RIGHT:

@@ -4,7 +4,7 @@
 #include "storage.h"
 #include "commands.h"
 
-#define VERSION "0.1.0"
+#define VERSION "0.2.0"
 
 static void print_usage(void) {
     printf("ohbobi p -- planner v%s\n", VERSION);
@@ -24,6 +24,7 @@ static void print_usage(void) {
     printf("  ohbobi p ep -d DATE   Edit plan for DATE\n");
     printf("  ohbobi p -h, --help   Show this help\n");
     printf("  ohbobi p -v, --version Show version\n");
+    printf("\nData directory: %s\n", storage_dir());
 }
 
 int main(int argc, char *argv[]) {

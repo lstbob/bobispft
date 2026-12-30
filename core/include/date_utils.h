@@ -12,6 +12,9 @@ typedef struct {
 
 #define MAX_DATE_STR_LEN 64
 
+bool is_leap_year(int year);
+int days_in_month(int year, int month);
+int month_name_cap(int month, char *out, size_t out_len);
 bool date_valid(Date d);
 int date_cmp(Date a, Date b);
 bool parse_date(const char *input, Date *out);

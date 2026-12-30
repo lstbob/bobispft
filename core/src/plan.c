@@ -70,19 +70,8 @@ int plan_format_label(PlanKey key, char *out, size_t out_len) {
             format_date("long", key.anchor, date_str, sizeof(date_str));
             return snprintf(out, out_len, "Week of %s", date_str);
         case SCOPE_MONTH: {
-            const char *mn = month_name(key.anchor.month);
             char cap[32];
-            if (mn && mn[0]) {
-                cap[0] = (char)(mn[0] - 32);
-                size_t i = 1;
-                while (mn[i] && i < sizeof(cap) - 1) {
-                    cap[i] = mn[i];
-                    i++;
-                }
-                cap[i] = '\0';
-            } else {
-                cap[0] = '\0';
-            }
+            month_name_cap(key.anchor.month, cap, sizeof(cap));
             return snprintf(out, out_len, "%s %d", cap, key.anchor.year);
         }
         case SCOPE_YEAR:
