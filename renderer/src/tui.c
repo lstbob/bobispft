@@ -51,7 +51,7 @@ void raw_mode_disable(void) {
 TermSize get_term_size(void) {
     TermSize ts = {24, 80};
     struct winsize ws;
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != -1) {
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != -1 && ws.ws_row > 0 && ws.ws_col > 0) {
         ts.rows = ws.ws_row;
         ts.cols = ws.ws_col;
     }

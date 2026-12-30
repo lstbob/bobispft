@@ -7,23 +7,23 @@
 #define VERSION "0.2.0"
 
 static void print_usage(void) {
-    printf("ohbobi p -- planner v%s\n", VERSION);
+    printf("ohbobispft -- planner v%s\n", VERSION);
     printf("Usage:\n");
-    printf("  ohbobi p              Show plan grid (default)\n");
-    printf("  ohbobi p np           New plan (default: tomorrow)\n");
-    printf("  ohbobi p np -w        New weekly plan\n");
-    printf("  ohbobi p np -m        New monthly plan\n");
-    printf("  ohbobi p np -y        New yearly plan\n");
-    printf("  ohbobi p np -d DATE   New plan for DATE\n");
-    printf("  ohbobi p sp           Show plan grid\n");
-    printf("  ohbobi p sp -d DATE   Show grid starting at DATE\n");
-    printf("  ohbobi p ep           Edit existing plan\n");
-    printf("  ohbobi p ep -w        Edit weekly plan\n");
-    printf("  ohbobi p ep -m        Edit monthly plan\n");
-    printf("  ohbobi p ep -y        Edit yearly plan\n");
-    printf("  ohbobi p ep -d DATE   Edit plan for DATE\n");
-    printf("  ohbobi p -h, --help   Show this help\n");
-    printf("  ohbobi p -v, --version Show version\n");
+    printf("  ohbobispft              Show plan grid (default)\n");
+    printf("  ohbobispft np           New plan (default: tomorrow)\n");
+    printf("  ohbobispft np -w        New weekly plan\n");
+    printf("  ohbobispft np -m        New monthly plan\n");
+    printf("  ohbobispft np -y        New yearly plan\n");
+    printf("  ohbobispft np -d DATE   New plan for DATE\n");
+    printf("  ohbobispft sp           Show plan grid\n");
+    printf("  ohbobispft sp -d DATE   Show grid starting at DATE\n");
+    printf("  ohbobispft ep           Edit existing plan\n");
+    printf("  ohbobispft ep -w        Edit weekly plan\n");
+    printf("  ohbobispft ep -m        Edit monthly plan\n");
+    printf("  ohbobispft ep -y        Edit yearly plan\n");
+    printf("  ohbobispft ep -d DATE   Edit plan for DATE\n");
+    printf("  ohbobispft -h, --help   Show this help\n");
+    printf("  ohbobispft -v, --version Show version\n");
     printf("\nData directory: %s\n", storage_dir());
 }
 
@@ -43,7 +43,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "--version") == 0) {
-        printf("ohbobi p (planner) v%s\n", VERSION);
+        printf("ohbobispft (planner) v%s\n", VERSION);
         return 0;
     }
 

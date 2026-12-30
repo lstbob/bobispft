@@ -55,15 +55,6 @@ ohbobispft --version
 
 Run `make uninstall` to remove the binary.
 
-### Launcher
-
-A separate `ohbobi` shell script runs the app family. That script is not in this repository.
-
-- `ohbobi p ...` runs `ohbobispft ...`.
-- `ohbobi d ...` runs `ohbobidft ...`.
-
-Both forms take the same arguments. The `--help` text uses the `ohbobi p` / `ohbobi d` form.
-
 ## Usage
 
 ### Create a plan
