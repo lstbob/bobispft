@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 static int tests_run = 0;
 static int tests_failed = 0;
@@ -268,6 +270,107 @@ static void test_raw_roundtrip(void) {
     PASS();
 }
 
+static void test_file_mode(void) {
+    TEST("saved file mode is 0600");
+    struct stat st;
+    ASSERT(stat("data/d-2026-07-04.bobip", &st) == 0, "stat");
+    ASSERT_EQ((int)(st.st_mode & 0777), 0600, "mode");
+    PASS();
+}
+
+static void test_no_temp_left(void) {
+    TEST("no temp file stays after save");
+    DIR *dir = opendir("data");
+    ASSERT(dir, "opendir");
+    int found = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, ".tmp-", 5) == 0) found = 1;
+    }
+    closedir(dir);
+    ASSERT(!found, "temp file left behind");
+    PASS();
+}
+
+static void test_title_escape_stripped(void) {
+    TEST("title escape bytes are stripped on load");
+    Date d = {2026, 8, 19};
+    write_raw_plan("data/d-2026-08-19.bobip", SCOPE_DAY, d, "A\033[2JB", 0u, NULL, 0);
+
+    Plan loaded;
+    plan_clear(&loaded);
+    ASSERT(load_plan(plan_key_normalize(SCOPE_DAY, d), &loaded), "load");
+    ASSERT_STR_EQ(loaded.title, "A[2JB", "title");
+    plan_free(&loaded);
+    PASS();
+}
+
+static void test_content_escape_stripped(void) {
+    TEST("content control bytes are stripped on load");
+    Date d = {2026, 8, 20};
+    const char body[] = "x\033]0;pwn\007y\n";
+    write_raw_plan("data/d-2026-08-20.bobip", SCOPE_DAY, d, "T",
+                   (uint32_t)(sizeof(body) - 1), body, sizeof(body) - 1);
+
+    Plan loaded;
+    plan_clear(&loaded);
+    ASSERT(load_plan(plan_key_normalize(SCOPE_DAY, d), &loaded), "load");
+    ASSERT(strchr(loaded.content, 0x1B) == NULL, "no ESC");
+    ASSERT(strchr(loaded.content, 0x07) == NULL, "no BEL");
+    ASSERT(strchr(loaded.content, '\n') != NULL, "newline kept");
+    ASSERT_EQ(loaded.content_len, strlen(loaded.content), "length");
+    plan_free(&loaded);
+    PASS();
+}
+
+static void test_date_name_mismatch(void) {
+    TEST("rejects stored date that differs from file name");
+    Date stored = {2026, 8, 22};
+    write_raw_plan("data/d-2026-08-21.bobip", SCOPE_DAY, stored, "T", 0u, NULL, 0);
+
+    Plan loaded;
+    plan_clear(&loaded);
+    ASSERT(!load_plan(plan_key_normalize(SCOPE_DAY, (Date){2026, 8, 21}), &loaded),
+           "mismatch must be rejected");
+    plan_free(&loaded);
+    PASS();
+}
+
+static void test_symlink_rejected(void) {
+    TEST("rejects symlink at plan path");
+    Date d = {2026, 8, 23};
+    write_raw_plan("data/d-2026-08-23-real.tmp", SCOPE_DAY, d, "T", 0u, NULL, 0);
+    ASSERT(symlink("d-2026-08-23-real.tmp", "data/d-2026-08-23.bobip") == 0, "symlink");
+
+    Plan loaded;
+    plan_clear(&loaded);
+    PlanKey key = plan_key_normalize(SCOPE_DAY, d);
+    bool loaded_ok = load_plan(key, &loaded);
+    bool exists = plan_key_exists(key);
+    plan_free(&loaded);
+    unlink("data/d-2026-08-23.bobip");
+    unlink("data/d-2026-08-23-real.tmp");
+    ASSERT(!loaded_ok, "symlink must be rejected");
+    ASSERT(!exists, "symlink is not an existing plan");
+    PASS();
+}
+
+static void test_save_rejects_oversize(void) {
+    TEST("save rejects content_len above MAX_CONTENT_LEN");
+    Plan p;
+    plan_clear(&p);
+    p.key = plan_key_normalize(SCOPE_DAY, (Date){2026, 8, 24});
+    snprintf(p.title, MAX_TITLE_LEN, "Big");
+    p.content = (char *)calloc(1, 8);
+    p.content_len = (size_t)MAX_CONTENT_LEN + 1;
+    bool saved = save_plan(&p);
+    p.content_len = 0;
+    plan_free(&p);
+    ASSERT(!saved, "oversize must be rejected");
+    ASSERT(!plan_key_exists(plan_key_normalize(SCOPE_DAY, (Date){2026, 8, 24})), "no file");
+    PASS();
+}
+
 static void test_cleanup(void) {
     TEST("cleanup");
     unlink("data/d-2026-07-04.bobip");
@@ -278,10 +381,15 @@ static void test_cleanup(void) {
     unlink("data/d-2026-08-16.bobip");
     unlink("data/d-2026-08-17.bobip");
     unlink("data/d-2026-08-18.bobip");
+    unlink("data/d-2026-08-19.bobip");
+    unlink("data/d-2026-08-20.bobip");
+    unlink("data/d-2026-08-21.bobip");
+    rmdir("data");
     PASS();
 }
 
 int main(void) {
+    setenv("BOBISPFT_DATA_DIR", "data", 1);
     printf("storage tests:\n");
     test_init();
     test_save_load_day();
@@ -295,6 +403,13 @@ int main(void) {
     test_wrong_scope_rejected();
     test_bogus_date_rejected();
     test_raw_roundtrip();
+    test_file_mode();
+    test_no_temp_left();
+    test_title_escape_stripped();
+    test_content_escape_stripped();
+    test_date_name_mismatch();
+    test_symlink_rejected();
+    test_save_rejects_oversize();
     test_cleanup();
 
     printf("\n%d tests, %d failed\n", tests_run, tests_failed);

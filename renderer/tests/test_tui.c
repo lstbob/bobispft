@@ -1,4 +1,5 @@
 #include "tui.h"
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -22,7 +23,7 @@ static void test_term_size_defaults(void) {
 
 static void test_raw_mode_safe(void) {
     TEST("raw_mode enable/disable does not crash");
-    raw_mode_enable();
+    (void)raw_mode_enable();
     raw_mode_disable();
     raw_mode_disable();
     PASS();
@@ -30,7 +31,14 @@ static void test_raw_mode_safe(void) {
 
 static void test_key_none(void) {
     TEST("read_key returns NONE with no input");
+    int saved = dup(STDIN_FILENO);
+    int devnull = open("/dev/null", O_RDONLY);
+    ASSERT(saved != -1 && devnull != -1, "open /dev/null");
+    dup2(devnull, STDIN_FILENO);
+    close(devnull);
     int key = read_key();
+    dup2(saved, STDIN_FILENO);
+    close(saved);
     ASSERT_EQ(key, KEY_NONE, "should be KEY_NONE");
     PASS();
 }

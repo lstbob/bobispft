@@ -23,6 +23,5 @@ void grid_draw_year(int year, const bool *months_with_plan,
                     const Plan *year_plan, TermSize term);
 
 int col_width(TermSize term);
-int days_in_month(int year, int month);
 
 #endif

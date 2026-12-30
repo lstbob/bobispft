@@ -36,14 +36,6 @@ static void print_trunc(const char *s, int max_width) {
     }
 }
 
-int days_in_month(int year, int month) {
-    int dim[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) {
-        return 29;
-    }
-    return dim[month - 1];
-}
-
 void grid_draw_day(const Plan *plan, TermSize term) {
     char label[MAX_DATE_STR_LEN * 2];
     plan_format_label(plan->key, label, sizeof(label));
@@ -128,7 +120,6 @@ void grid_draw_month(int year, int month, const Date *days, int day_count,
     int dim = days_in_month(year, month);
 
     for (int i = 0; i < start_dow; i++) {
-        if (i > 0) printf(" ");
         printf("    ");
     }
 
